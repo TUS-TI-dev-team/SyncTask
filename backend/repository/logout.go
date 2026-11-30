@@ -5,10 +5,9 @@ import (
 	"database/sql"
 	"errors"
 
-	"synctask/backend/model"
 	"github.com/google/uuid"
+	"synctask/backend/model"
 )
-
 
 // LogoutRepository はログアウト試行の永続化境界です。
 type LogoutRepository interface {
@@ -30,7 +29,7 @@ func NewLogoutRepository(db *sql.DB) LogoutRepository {
 func (r *logoutRepository) AttemptLogout(ctx context.Context, attempt *model.LogoutAttempt) (_ *model.LogoutAttemptResult, err error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
-		return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed }, err
+		return &model.LogoutAttemptResult{Status: model.LogoutStatusDbFailed}, err
 	}
 	defer func() {
 		if err != nil {
@@ -39,43 +38,40 @@ func (r *logoutRepository) AttemptLogout(ctx context.Context, attempt *model.Log
 	}()
 
 	// Get UId
-	uid, expires_at, err := selectLoginUserID(ctx, tx, attempt.SessionID)
-	if err != nil {
-		return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed },err
+	uid, expiresAt, err := selectLoginUserID(ctx, tx, attempt.SessionID)
+	if err != nil { // sql.ErrNoRows は selectLoginUserID 関数内にて考慮済み
+		return &model.LogoutAttemptResult{Status: model.LogoutStatusDbFailed}, err
 	}
 
 	if _, parseErr := uuid.Parse(uid.String); !uid.Valid || parseErr != nil {
-		if err = tx.Commit(); err != nil {
-			return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed }, err
-		}
-		return &model.LogoutAttemptResult{ Status: model.LogoutStatusNotFound }, nil
+		return &model.LogoutAttemptResult{Status: model.LogoutStatusNotFound}, parseErr
 	}
 
 	// delete Session
 	if _, err = tx.ExecContext(ctx, deleteLoginSessionQuery, attempt.SessionID); err != nil {
-		return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed }, err
+		return &model.LogoutAttemptResult{Status: model.LogoutStatusDbFailed}, err
 	}
 
 	// reset reauth count
-	if expires_at.Valid && expires_at.Time.After(attempt.Now) {
+	if expiresAt.Valid && expiresAt.Time.After(attempt.Now) {
 		if _, err = tx.ExecContext(ctx, resetReauthFailedCountQuery, attempt.Now, uid.String); err != nil {
-			return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed }, err
+			return &model.LogoutAttemptResult{Status: model.LogoutStatusDbFailed}, err
 		}
 	}
 
 	if err = tx.Commit(); err != nil {
-		return &model.LogoutAttemptResult{ Status: model.LogoutStatusDbFailed }, err
+		return &model.LogoutAttemptResult{Status: model.LogoutStatusDbFailed}, err
 	}
 
-	return &model.LogoutAttemptResult{ Status: model.LogoutStatusSuccess }, nil
+	return &model.LogoutAttemptResult{Status: model.LogoutStatusSuccess}, nil
 }
 
-func selectLoginUserID(ctx context.Context, tx *sql.Tx, sid string) (uid sql.NullString, expires_at sql.NullTime, err error) {
-	err = tx.QueryRowContext(ctx, selectTargetUserIDQuery, sid).Scan(&uid, &expires_at)
+func selectLoginUserID(ctx context.Context, tx *sql.Tx, sid string) (uid sql.NullString, expiresAt sql.NullTime, err error) {
+	err = tx.QueryRowContext(ctx, selectTargetUserIDQuery, sid).Scan(&uid, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return sql.NullString{}, sql.NullTime{}, nil
 	}
-	return uid, expires_at, err
+	return uid, expiresAt, err
 }
 
 const selectTargetUserIDQuery = `
