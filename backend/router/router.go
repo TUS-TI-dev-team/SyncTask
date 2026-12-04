@@ -60,6 +60,9 @@ func SetupRouter(db *sql.DB, configured ...Options) *gin.Engine {
 	loginRepo := repository.NewLoginRepository(db)
 	loginService := service.NewLoginService(loginRepo, service.LoginDependencies{})
 
+	logoutRepo := repository.NewLogoutRepository(db);
+	logoutService := service.NewLogoutService(logoutRepo, service.LogoutDependencies{})
+
 	registerRepo := repository.NewRegisterRequestOtpRepository(db)
 	registerMailer := service.NewLogMailer()
 	registerService := service.NewRegisterRequestOtpService(registerRepo, registerMailer, service.RegisterRequestOtpDependencies{})
@@ -73,6 +76,7 @@ func SetupRouter(db *sql.DB, configured ...Options) *gin.Engine {
 	}
 
 	api.POST("/auth/login", handler.LoginHandler(loginService, handler.LoginHandlerOptions{CookieSecure: options.CookieSecure}))
+	api.POST("/auth/logout", handler.LogoutHandler(logoutService, handler.LogoutHandlerOptions{CookieSecure: options.CookieSecure}))
 	api.POST("/auth/register/request-otp", handler.RegisterRequestOtpHandler(registerService))
 	return r
 }
