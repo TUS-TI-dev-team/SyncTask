@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"errors"
-	"log"
 	"net/http"
 	"synctask/backend/model"
 	"synctask/backend/service"
@@ -35,9 +34,10 @@ func Auth(s service.LoginSessionService) gin.HandlerFunc {
 			var appErr *model.AppError
 			if errors.As(err, &appErr) {
 				c.AbortWithStatusJSON(appErr.StatusCode, model.NewErrorResponse(appErr.Code, appErr.Message, appErr.Details))
+				return
 			} else {
-				log.Fatal(err)
 				c.AbortWithStatusJSON(http.StatusInternalServerError, model.NewErrorResponse("INTERNAL_SERVER_ERROR", "サーバー内部でエラーが発生しました。", nil))
+				return
 			}
 		}
 
