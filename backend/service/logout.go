@@ -50,7 +50,7 @@ func (s *logoutService) Logout(ctx context.Context, input *model.LogoutInput) er
 	if result == nil {
 		return fmt.Errorf("logout result is nil")
 	}
-	if err != nil && result.Status != model.LogoutStatusDbFailed{
+	if err != nil && result.Status != model.LogoutStatusDbFailed && result.Status != model.LogoutStatusNotFound{
 		return err
 	}
 

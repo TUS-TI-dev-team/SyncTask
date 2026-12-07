@@ -31,7 +31,7 @@ backend/
 バックエンドディレクトリ (`backend/`) で以下のコマンドを実行します。
 
 ```bash
-# 全テストを実行
+# 全単体テストを実行
 go test ./...
 
 # 詳細な出力付きで実行
@@ -39,6 +39,9 @@ go test -v ./...
 
 # カバレッジを測定して実行
 go test -cover ./...
+
+# 結合テストを実行（PostgreSQL 起動済み前提。詳細は TESTING_GUIDE.md を参照）
+go test -tags=integration -count=1 -v ./...
 ```
 
 > **Note**: Go のインストールパスが環境変数 `PATH` に通っていない場合は、フルパス（例: `"C:\Program Files\Go\bin\go.exe" test -v ./...`）で実行するか、Go のインストールディレクトリを `PATH` に追加してください。
@@ -83,7 +86,11 @@ go run ./cmd/seed
 **開発用のコマンドなので、本番環境や共有 DB に対しては絶対に実行しないでください。**
 
 ```bash
+# 開発用データ (dev) を全削除して再投入
 go run ./cmd/seed --force
+
+# ログアウト結合テスト用データ (logout-test) を全削除して再投入
+go run ./cmd/seed --profile=logout-test --force
 ```
 
 ### 投入されるデータ

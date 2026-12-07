@@ -1,6 +1,6 @@
-// Package seed は開発時の動作テスト用シードデータを提供します。
+// Package seed は開発時および結合テスト用のシードデータを提供します。
 //
-// @spec シード: LOGIN_ACCOUNT と TASK 関連の開発用データを冪等に投入できること
+// @spec シード: プロファイル別 (dev / logout-test) に開発・テスト用データを冪等に投入できること
 package seed
 
 import (
@@ -14,12 +14,25 @@ import (
 	"synctask/backend/util"
 )
 
+// Profile は投入するシードデータのプロファイルを表します。
+type Profile string
+
+const (
+	// ProfileDev は通常の開発用シードデータです。
+	ProfileDev Profile = "dev"
+	// ProfileLogoutTest はログアウト結合テスト用シードデータです。
+	ProfileLogoutTest Profile = "logout-test"
+)
+
 // SeedUser はシード投入するユーザー (LOGIN_ACCOUNT) の定義です。
 type SeedUser struct {
-	UserID   string
-	UserName string
-	Email    string
-	Password string // 平文パスワード (投入時に bcrypt ハッシュ化)
+	UserID                 string
+	UserName               string
+	Email                  string
+	Password               string         // 平文パスワード (投入時に bcrypt ハッシュ化)
+	LoginFailedCount       int            // ログイン失敗回数 (デフォルト 0)
+	ReauthFailedCount      int            // 再認証失敗回数 (デフォルト 0)
+	ReauthLastFailedOffset *time.Duration // 現在時刻からの再認証最終失敗オフセット (nil は NULL)
 }
 
 // SeedTask はシード投入するタスク (TASK) の定義です。
@@ -36,9 +49,10 @@ type SeedTask struct {
 
 // SeedSession はシード投入するログインセッション (LOGIN_SESSION) の定義です。
 type SeedSession struct {
-	SessionID string
-	UserID    string // SeedUser.UserID
-	UserAgent string
+	SessionID     string
+	UserID        string         // SeedUser.UserID
+	UserAgent     string
+	ExpiresOffset *time.Duration // 現在時刻からの相対有効期限 (nil は +30日)
 }
 
 // users はシード対象ユーザーの一覧です。
@@ -165,13 +179,58 @@ var sessions = []SeedSession{
 	},
 }
 
-// Run はシードデータをデータベースに投入します。
+type dataset struct {
+	users    []SeedUser
+	tasks    []SeedTask
+	sessions []SeedSession
+}
+
+// ValidateProfile は指定されたプロファイル名が有効かを検証します。
+//
+// @spec 有効なプロファイル (dev / logout-test) は nil を返し、未定義のプロファイルはエラーを返すこと
+func ValidateProfile(profile Profile) error {
+	_, err := datasetForProfile(profile)
+	return err
+}
+
+func datasetForProfile(profile Profile) (dataset, error) {
+	switch profile {
+	case ProfileDev:
+		return dataset{
+			users:    users,
+			tasks:    tasks,
+			sessions: sessions,
+		}, nil
+	case ProfileLogoutTest:
+		return dataset{
+			users:    logoutTestUsers,
+			sessions: logoutTestSessions,
+		}, nil
+	default:
+		return dataset{}, fmt.Errorf("unknown seed profile: %q (valid: %s, %s)", profile, ProfileDev, ProfileLogoutTest)
+	}
+}
+
+// Run は開発用プロファイル (dev) のシードデータをデータベースに投入します。
 //
 //   - force=false の場合: 既存行と重複するものはスキップし、不足分のみ追加します (冪等)。
 //   - force=true の場合: TASK / LOGIN_SESSION / LOGIN_ACCOUNT を全件削除してから再投入します。
 //
 // マイグレーションは呼び出し側で適用済みであることを前提とします。
 func Run(ctx context.Context, database *sql.DB, force bool) error {
+	return RunProfile(ctx, database, ProfileDev, force)
+}
+
+// RunProfile は指定されたプロファイルのシードデータをデータベースに投入します。
+//
+// @spec 未定義プロファイルの場合はDBトランザクションを開始せずエラーを返すこと
+// @spec force=true の場合は対象テーブルを全削除した上でプロファイル定義データを単一トランザクションで投入すること
+func RunProfile(ctx context.Context, database *sql.DB, profile Profile, force bool) error {
+	ds, err := datasetForProfile(profile)
+	if err != nil {
+		return err
+	}
+
 	tx, err := database.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -194,27 +253,35 @@ func Run(ctx context.Context, database *sql.DB, force bool) error {
 
 	now := time.Now()
 
-	for i, u := range users {
+	for i, u := range ds.users {
 		hash, err := bcrypt.GenerateFromPassword([]byte(u.Password), bcrypt.DefaultCost)
 		if err != nil {
 			return fmt.Errorf("failed to hash password for %s: %w", u.Email, err)
 		}
-		createdAt := now.Add(-time.Duration(len(users)-i) * 24 * time.Hour)
+		reauthLastFailedAt := any(nil)
+		if u.ReauthLastFailedOffset != nil {
+			reauthLastFailedAt = now.Add(*u.ReauthLastFailedOffset)
+		}
+		createdAt := now.Add(-time.Duration(len(ds.users)-i) * 24 * time.Hour)
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO LOGIN_ACCOUNT (USER_ID, USER_NAME, EMAIL, PASSWORD_HASH, CREATED_AT, UPDATED_AT)
-			VALUES ($1, $2, $3, $4, $5, $6)
+			INSERT INTO LOGIN_ACCOUNT (
+				USER_ID, USER_NAME, EMAIL, PASSWORD_HASH,
+				LOGIN_FAILED_COUNT, REAUTH_FAILED_COUNT, REAUTH_LAST_FAILED_AT,
+				CREATED_AT, UPDATED_AT
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			ON CONFLICT (USER_ID) DO NOTHING
-		`, u.UserID, u.UserName, u.Email, string(hash), createdAt, createdAt); err != nil {
+		`, u.UserID, u.UserName, u.Email, string(hash), u.LoginFailedCount, u.ReauthFailedCount, reauthLastFailedAt, createdAt, createdAt); err != nil {
 			return fmt.Errorf("failed to insert LOGIN_ACCOUNT %s: %w", u.Email, err)
 		}
 	}
 
-	for i, t := range tasks {
+	for i, t := range ds.tasks {
 		due := any(nil)
 		if t.DueOffset != nil {
 			due = now.Add(*t.DueOffset)
 		}
-		createdAt := now.Add(-time.Duration(len(tasks)-i) * time.Hour)
+		createdAt := now.Add(-time.Duration(len(ds.tasks)-i) * time.Hour)
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO TASK (TASK_ID, USER_ID, TITLE, PRIORITY, DUE_DATETIME, STATUS, IS_PINNED, COMMENT, SEARCH_TEXT, CREATED_AT, UPDATED_AT)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -224,8 +291,12 @@ func Run(ctx context.Context, database *sql.DB, force bool) error {
 		}
 	}
 
-	expiresAt := now.Add(30 * 24 * time.Hour)
-	for _, s := range sessions {
+	defaultExpiresAt := now.Add(30 * 24 * time.Hour)
+	for _, s := range ds.sessions {
+		expiresAt := defaultExpiresAt
+		if s.ExpiresOffset != nil {
+			expiresAt = now.Add(*s.ExpiresOffset)
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO LOGIN_SESSION (SESSION_ID, USER_ID, EXPIRES_AT, USER_AGENT, CREATED_AT)
 			VALUES ($1, $2, $3, $4, $5)

@@ -1,9 +1,10 @@
-// seed コマンドは開発時の動作テスト用シードデータをデータベースに投入します。
+// seed コマンドは開発時および結合テスト用のシードデータをデータベースに投入します。
 //
 // 使い方:
 //
-//	go run ./cmd/seed          # 既存データは残し、不足分のみ投入 (冪等)
-//	go run ./cmd/seed --force  # TASK / LOGIN_SESSION / LOGIN_ACCOUNT を全件削除して再投入
+//	go run ./cmd/seed                                 # 開発用データ (dev) の不足分のみ投入 (冪等)
+//	go run ./cmd/seed --force                         # 全削除してから開発用データ (dev) を再投入
+//	go run ./cmd/seed --profile=logout-test --force   # 全削除してからログアウト結合テスト用データを再投入
 //
 // DB 接続先は backend 本体と同様に環境変数 (DB_HOST / DB_PORT / DB_USER /
 // DB_PASSWORD / DB_NAME / DB_SSLMODE) で指定します。
@@ -25,14 +26,19 @@ import (
 
 func main() {
 	force := flag.Bool("force", false, "既存のシード対象データを全件削除してから再投入する")
+	profile := flag.String("profile", string(seed.ProfileDev), "投入するシードプロファイル (dev / logout-test)")
 	flag.Parse()
 
-	if err := run(*force); err != nil {
+	if err := run(seed.Profile(*profile), *force); err != nil {
 		log.Fatalf("seed command failed: %v", err)
 	}
 }
 
-func run(force bool) error {
+func run(profile seed.Profile, force bool) error {
+	if err := seed.ValidateProfile(profile); err != nil {
+		return err
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -49,14 +55,14 @@ func run(force bool) error {
 	}
 	defer database.Close()
 
-	if err := seed.Run(ctx, database, force); err != nil {
+	if err := seed.RunProfile(ctx, database, profile, force); err != nil {
 		return fmt.Errorf("seed failed: %w", err)
 	}
 
 	if force {
-		fmt.Println("シードデータの全削除&再投入が完了しました。")
+		fmt.Printf("シードデータ (profile=%s) の全削除&再投入が完了しました。\n", profile)
 	} else {
-		fmt.Println("シードデータの投入が完了しました。")
+		fmt.Printf("シードデータ (profile=%s) の投入が完了しました。\n", profile)
 	}
 	return nil
 }
